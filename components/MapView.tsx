@@ -16,6 +16,7 @@ interface Props {
   center: LatLng;
   zone: Zone | null;
   drawMode: boolean;
+  onToggleDraw: () => void;
   onZoneDrawn: (z: Zone) => void;
   spots: Spot[];
   savedIds: Set<string>;
@@ -29,7 +30,7 @@ const MIN_R = 50;
 const MAX_R = 20000;
 
 export default function MapView(props: Props) {
-  const { center, zone, drawMode, onZoneDrawn, spots, savedIds, dayOrder, highlightId, onSpotClick, routes } = props;
+  const { center, zone, drawMode, onToggleDraw, onZoneDrawn, spots, savedIds, dayOrder, highlightId, onSpotClick, routes } = props;
   const boxRef = useRef<HTMLDivElement>(null);
   const kakaoRef = useRef<any>(null);
   const mapRef = useRef<any>(null);
@@ -174,16 +175,23 @@ export default function MapView(props: Props) {
       const order = dayOrder.get(s.contentid);
       const el = document.createElement('button');
       el.type = 'button';
-      el.className = [
-        'pin',
-        savedIds.has(s.contentid) ? 'pin-saved' : '',
-        order ? 'pin-scheduled' : '',
-        highlightId === s.contentid ? 'pin-active' : '',
-      ].join(' ');
+      const isSaved = savedIds.has(s.contentid);
+      const isActive = highlightId === s.contentid;
+      el.className = ['pin', isSaved ? 'pin-saved' : '', order ? 'pin-scheduled' : '', isActive ? 'pin-active' : ''].join(' ');
       el.style.setProperty('--pin', order ? order.color : meta.color);
       el.title = `${s.title} · ${meta.label}`;
-      el.innerHTML = `<span>${order ? order.index : meta.emoji}</span>`;
-      if (highlightId === s.contentid) {
+      const face = document.createElement('span');
+      face.className = 'pin-face';
+      face.textContent = order ? String(order.index) : meta.emoji;
+      el.appendChild(face);
+      if (isSaved) {
+        const heart = document.createElement('i');
+        heart.className = 'pin-heart';
+        heart.innerHTML =
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.6 3 5 6.6 5c2.1 0 3.6 1.2 5.4 3.1C13.8 6.2 15.3 5 17.4 5 21 5 23.1 8.6 21.6 11.8 19.5 16.4 12 21 12 21z"/></svg>';
+        el.appendChild(heart);
+      }
+      if (isActive) {
         const label = document.createElement('em');
         label.textContent = s.title;
         el.appendChild(label);
@@ -196,7 +204,7 @@ export default function MapView(props: Props) {
         position: new kakao.maps.LatLng(s.lat, s.lng),
         content: el,
         yAnchor: 1,
-        zIndex: order ? 4 : savedIds.has(s.contentid) ? 3 : 2,
+        zIndex: highlightId === s.contentid ? 6 : order ? 4 : savedIds.has(s.contentid) ? 3 : 2,
         clickable: true,
       });
       overlay.setMap(mapRef.current);
@@ -245,11 +253,23 @@ export default function MapView(props: Props) {
           onPointerUp={onUp}
           onPointerCancel={onUp}
         >
-          <div className="draw-hint">{drawLabel ? `반경 ${drawLabel}` : '중심을 누른 채 끌어서 구역을 그리세요'}</div>
+          {drawLabel && <div className="draw-radius">{drawLabel}</div>}
         </div>
       )}
+      <button
+        type="button"
+        className={`draw-fab ${drawMode ? 'on' : ''}`}
+        onClick={onToggleDraw}
+        title={drawMode ? '구역 그리기 취소' : '구역 그리기'}
+        aria-label={drawMode ? '구역 그리기 취소' : '구역 그리기'}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray={drawMode ? '0' : '3 2.4'} />
+          <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+        </svg>
+      </button>
       {error && <div className="map-error">{error}</div>}
-      {!ready && !error && <div className="map-loading">지도를 불러오는 중…</div>}
+      {!ready && !error && <div className="map-loading" />}
     </div>
   );
 }

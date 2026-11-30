@@ -48,6 +48,7 @@ export interface Card {
   spotId: string;
   startSlot: number;
   lengthSlots: number;
+  memo?: string;
 }
 
 export interface Day {
@@ -76,6 +77,8 @@ export interface Segment {
   to?: string;
   dashed: boolean;
   points: [number, number][]; // [lat, lng]
+  minutes?: number;
+  stops?: number; // 정거장 수(승차~하차 구간)
 }
 
 export interface LegResult {
@@ -88,6 +91,8 @@ export interface LegResult {
   segments: Segment[];
   estimated: boolean;
   note?: string;
+  guidance?: string[]; // 도보 안내 문구
+  link?: string; // 카카오맵 길찾기 링크
 }
 
 export interface LegRequest {

@@ -35,13 +35,18 @@ export function normalizeWalk(res: any): LegResult | null | 'TOO_FAR' {
   );
   const minutes = minutesOf(Number(p.totalTime) || 0);
   const distance = Number(p.totalDistance) || 0;
+  const guidance: string[] = (res.route.legs ?? [])
+    .flatMap((l: any) => (l.steps ?? []).map((s: any) => String(s.properties?.guidance ?? '').trim()))
+    .filter(Boolean);
   return {
     mode: 'walk',
     minutes,
     distanceM: distance,
     label: `🚶 도보 ${minutes}분 · ${formatDistance(distance)}`,
-    segments: [{ type: 'WALK', names: [], dashed: false, points }],
+    segments: [{ type: 'WALK', names: [], dashed: false, points, minutes } as Segment],
     estimated: false,
+    guidance,
+    link: typeof p.landingUrl === 'string' ? p.landingUrl : undefined,
   };
 }
 
@@ -85,6 +90,8 @@ export function normalizeTransit(res: any, from: LatLng, to: LatLng): LegResult 
       to: stops[stops.length - 1]?.name,
       dashed: t === 'WALK',
       points: toLatLngPoints(s.path?.points),
+      minutes: pr.time != null ? minutesOf(Number(pr.time)) : undefined,
+      stops: t !== 'WALK' && stops.length > 1 ? stops.length - 1 : undefined,
     } as Segment;
   });
 
@@ -127,6 +134,7 @@ export function normalizeTransit(res: any, from: LatLng, to: LatLng): LegResult 
     label: parts.join(' · '),
     segments: allSegments,
     estimated: false,
+    link: typeof res.properties?.landingURL === 'string' ? res.properties.landingURL : undefined,
   };
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */

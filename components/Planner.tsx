@@ -1,13 +1,13 @@
 'use client';
-// 플랜윗미 MVP 메인 화면: 상태·저장·API 호출 조정
+// 플랜윗미 MVP 메인 화면: 왼쪽 하루 일정 열 · 가운데 지도 · 오른쪽 장소
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { legKey } from '@/lib/geo';
 import { estimateLeg } from '@/lib/route';
 import { canPlace, DEFAULT_LENGTH, findFreeSlot, initialSchedule, newId, sortedCards, usedSpotIds } from '@/lib/schedule';
-import { SLOTS_PER_DAY, type LatLng, type LegResult, type Schedule, type Spot, type SpotsResponse, type Zone } from '@/lib/types';
+import { CATEGORY_META, SLOTS_PER_DAY, type LatLng, type LegResult, type Schedule, type Spot, type SpotsResponse, type Zone } from '@/lib/types';
 import { useStored } from '@/lib/useStored';
 import MapView, { type RouteLine } from './MapView';
-import ScheduleBoard, { colorAt, type LegState } from './ScheduleBoard';
+import ScheduleBoard, { colorAt, SLOT_H, type LegState } from './ScheduleBoard';
 import SpotPanel from './SpotPanel';
 
 function parseCenter(v: string | undefined): LatLng {
@@ -24,11 +24,11 @@ export default function Planner() {
   const [schedule, setSchedule, scheduleReady] = useStored<Schedule>('pwm.schedule', initialSchedule());
 
   const [drawMode, setDrawMode] = useState(false);
-  const [tab, setTab] = useState<'zone' | 'saved'>('zone');
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [dragging, setDragging] = useState<{ spot: Spot; x: number; y: number } | null>(null);
 
   // 경로 결과는 저장하지 않고 이 세션 메모리에만 둔다(카카오 정책)
   const [legMap, setLegMap] = useState<Record<string, LegResult>>({});
@@ -51,13 +51,13 @@ export default function Planner() {
   }, [saved, zoneSpots]);
   const mapSpots = useMemo(() => [...spotsById.values()], [spotsById]);
 
-  const selectedDay = schedule.days.find((d) => d.id === schedule.selectedDayId) ?? schedule.days[0];
+  const dayIndex = Math.max(0, schedule.days.findIndex((d) => d.id === schedule.selectedDayId));
+  const selectedDay = schedule.days[dayIndex];
   const dayCards = useMemo(() => (selectedDay ? sortedCards(selectedDay) : []), [selectedDay]);
   const dayPoints = useMemo(
     () => dayCards.map((c) => spotsById.get(c.spotId)).filter((s): s is Spot => !!s),
     [dayCards, spotsById],
   );
-
   const dayOrder = useMemo(() => {
     const m = new Map<string, { index: number; color: string }>();
     dayCards.forEach((c, i) => {
@@ -66,7 +66,7 @@ export default function Planner() {
     return m;
   }, [dayCards]);
 
-  // ---------- F3: 구역 → 스팟 ----------
+  // ---------- 구역 → 장소 ----------
   const loadSpots = useCallback(
     async (z: Zone) => {
       setLoading(true);
@@ -75,9 +75,8 @@ export default function Planner() {
         const qs = new URLSearchParams({ lat: String(z.lat), lng: String(z.lng), radius: String(z.radiusM) });
         const res = await fetch(`/api/spots?${qs}`);
         const json = await res.json();
-        if (!res.ok) throw new Error(json.error ?? '스팟을 불러오지 못했습니다.');
+        if (!res.ok) throw new Error(json.error ?? '장소를 불러오지 못했습니다.');
         setZoneResult(json as SpotsResponse);
-        setTab('zone');
       } catch (e) {
         setError((e as Error).message);
       } finally {
@@ -97,11 +96,11 @@ export default function Planner() {
     [loadSpots, setZone],
   );
 
-  // ---------- F4: 찜 ----------
+  // ---------- 찜 ----------
   const toggleSave = (s: Spot) => {
     if (savedIds.has(s.contentid)) {
       if (scheduledIds.has(s.contentid)) {
-        notify('일정에 쓰인 장소는 찜을 해제할 수 없어요. 먼저 일정 카드를 지워 주세요.');
+        notify('일정에 쓰인 장소는 찜을 해제할 수 없어요.');
         return;
       }
       setSaved((prev) => prev.filter((x) => x.contentid !== s.contentid));
@@ -110,73 +109,91 @@ export default function Planner() {
     }
   };
 
-  // ---------- 일정표 ----------
-  const addSpotToDay = (s: Spot, dayId = schedule.selectedDayId, preferred?: number) => {
-    const day = schedule.days.find((d) => d.id === dayId);
-    if (!day) return;
-    const pref = preferred == null ? undefined : Math.min(Math.max(0, preferred), SLOTS_PER_DAY - DEFAULT_LENGTH);
-    const start = findFreeSlot(day, DEFAULT_LENGTH, pref);
-    if (start == null) {
-      notify(`${day.label}에 빈 시간이 없어요.`);
-      return;
-    }
-    if (!savedIds.has(s.contentid)) setSaved((prev) => [...prev, s]); // 일정에 올리면 자동 찜
+  // ---------- 일정 ----------
+  const addSpotToDay = useCallback(
+    (s: Spot, dayId: string, preferred?: number) => {
+      const day = schedule.days.find((d) => d.id === dayId);
+      if (!day) return;
+      const pref = preferred == null ? undefined : Math.min(Math.max(0, preferred), SLOTS_PER_DAY - DEFAULT_LENGTH);
+      const start = findFreeSlot(day, DEFAULT_LENGTH, pref);
+      if (start == null) {
+        notify(`${day.label}에 빈 시간이 없어요.`);
+        return;
+      }
+      setSaved((prev) => (prev.some((x) => x.contentid === s.contentid) ? prev : [...prev, s])); // 일정에 올리면 자동 찜
+      setSchedule((prev) => ({
+        selectedDayId: dayId,
+        days: prev.days.map((d) =>
+          d.id === dayId
+            ? { ...d, cards: [...d.cards, { id: newId(), spotId: s.contentid, startSlot: start, lengthSlots: DEFAULT_LENGTH }] }
+            : d,
+        ),
+      }));
+    },
+    [schedule.days, notify, setSaved, setSchedule],
+  );
+
+  const updateDayCards = (fn: (cards: Schedule['days'][number]['cards']) => Schedule['days'][number]['cards']) =>
     setSchedule((prev) => ({
-      selectedDayId: dayId,
-      days: prev.days.map((d) =>
-        d.id === dayId
-          ? { ...d, cards: [...d.cards, { id: newId(), spotId: s.contentid, startSlot: start, lengthSlots: DEFAULT_LENGTH }] }
-          : d,
-      ),
+      ...prev,
+      days: prev.days.map((d) => (d.id === selectedDay?.id ? { ...d, cards: fn(d.cards) } : d)),
     }));
-  };
 
-  const onDropSpot = (dayId: string, spotId: string, slot: number) => {
-    const s = spotsById.get(spotId);
-    if (s) addSpotToDay(s, dayId, slot);
-  };
-
-  const onUpdateCard = (dayId: string, cardId: string, start: number, length: number): boolean => {
-    const day = schedule.days.find((d) => d.id === dayId);
-    if (!day) return false;
-    if (!canPlace(day, start, length, cardId)) {
+  const onUpdateCard = (cardId: string, start: number, length: number): boolean => {
+    if (!selectedDay) return false;
+    if (!canPlace(selectedDay, start, length, cardId)) {
       notify(start < 0 || start + length > SLOTS_PER_DAY || length < 1 ? '하루(00:00~24:00) 안에서만 조정할 수 있어요.' : '다른 일정과 시간이 겹쳐요.');
       return false;
     }
-    setSchedule((prev) => ({
-      ...prev,
-      days: prev.days.map((d) =>
-        d.id === dayId
-          ? { ...d, cards: d.cards.map((c) => (c.id === cardId ? { ...c, startSlot: start, lengthSlots: length } : c)) }
-          : d,
-      ),
-    }));
+    updateDayCards((cards) => cards.map((c) => (c.id === cardId ? { ...c, startSlot: start, lengthSlots: length } : c)));
     return true;
   };
+  const onRemoveCard = (cardId: string) => updateDayCards((cards) => cards.filter((c) => c.id !== cardId));
+  const onMemo = (cardId: string, memo: string) => updateDayCards((cards) => cards.map((c) => (c.id === cardId ? { ...c, memo } : c)));
 
-  const onRemoveCard = (dayId: string, cardId: string) =>
-    setSchedule((prev) => ({
-      ...prev,
-      days: prev.days.map((d) => (d.id === dayId ? { ...d, cards: d.cards.filter((c) => c.id !== cardId) } : d)),
-    }));
-
+  const goDay = (i: number) => {
+    const d = schedule.days[i];
+    if (d) setSchedule((prev) => ({ ...prev, selectedDayId: d.id }));
+  };
   const onAddDay = () =>
     setSchedule((prev) => {
       const id = newId();
       return { selectedDayId: id, days: [...prev.days, { id, label: `${prev.days.length + 1}일차`, cards: [] }] };
     });
-
-  const onRemoveDay = (id: string) =>
+  const onRemoveDay = () =>
     setSchedule((prev) => {
-      const days = prev.days.filter((d) => d.id !== id).map((d, i) => ({ ...d, label: `${i + 1}일차` }));
-      return { days, selectedDayId: prev.selectedDayId === id ? days[0].id : prev.selectedDayId };
+      const idx = prev.days.findIndex((d) => d.id === prev.selectedDayId);
+      const days = prev.days.filter((d) => d.id !== prev.selectedDayId).map((d, i) => ({ ...d, label: `${i + 1}일차` }));
+      return { days, selectedDayId: days[Math.max(0, idx - 1)].id };
     });
 
-  // ---------- F5: 동선 (선택한 날, 바뀐 구간만) ----------
-  const pairKeys = useMemo(
-    () => dayPoints.slice(0, -1).map((a, i) => legKey(a, dayPoints[i + 1])),
-    [dayPoints],
-  );
+  // ---------- 장소 카드 → 일정 열 끌어 놓기 (마우스·터치 공용 포인터 드래그) ----------
+  useEffect(() => {
+    if (!dragging) return;
+    const onMove = (e: PointerEvent) => setDragging((d) => (d ? { ...d, x: e.clientX, y: e.clientY } : d));
+    const onUp = (e: PointerEvent) => {
+      const spot = dragging.spot;
+      setDragging(null);
+      const under = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const track = under?.closest('[data-day-track]') as HTMLElement | null;
+      if (!track) return;
+      const rect = track.getBoundingClientRect();
+      addSpotToDay(spot, track.dataset.dayTrack as string, Math.floor((e.clientY - rect.top) / SLOT_H));
+    };
+    const onCancel = () => setDragging(null);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp, { once: true });
+    window.addEventListener('pointercancel', onCancel, { once: true });
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 끌기 시작 시점에 한 번 등록
+  }, [dragging?.spot.contentid]);
+
+  // ---------- 동선 (선택한 날, 바뀐 구간만) ----------
+  const pairKeys = useMemo(() => dayPoints.slice(0, -1).map((a, i) => legKey(a, dayPoints[i + 1])), [dayPoints]);
 
   useEffect(() => {
     if (!scheduleReady) return;
@@ -224,7 +241,6 @@ export default function Planner() {
     () => pairKeys.map((k) => legMap[k] ?? (pendingKeys.includes(k) ? 'loading' : null)),
     [pairKeys, legMap, pendingKeys],
   );
-
   const routes: RouteLine[] = useMemo(
     () =>
       legs
@@ -233,72 +249,60 @@ export default function Planner() {
     [legs],
   );
 
-  const onHighlight = (id: string) => {
-    setHighlightId(id);
-    if (!zoneSpots.some((s) => s.contentid === id) && savedIds.has(id)) setTab('saved');
-  };
-
   return (
-    <div className="app">
-      <header className="topbar">
-        <h1>플랜윗미 <small>MVP</small></h1>
-        <div className="top-actions">
-          <button className={`draw-btn ${drawMode ? 'on' : ''}`} onClick={() => setDrawMode((v) => !v)}>
-            {drawMode ? '그리기 취소' : '◯ 구역 그리기'}
-          </button>
-          {zone && (
-            <span className="zone-info">
-              반경 {zone.radiusM >= 1000 ? `${(zone.radiusM / 1000).toFixed(1)}km` : `${zone.radiusM}m`}
-              <button onClick={() => loadSpots(zone)} title="다시 조회">↻</button>
-            </span>
-          )}
-        </div>
-      </header>
+    <div className={`app ${dragging ? 'is-dragging' : ''}`}>
+      {selectedDay && (
+        <ScheduleBoard
+          key={selectedDay.id}
+          day={selectedDay}
+          dayIndex={dayIndex}
+          dayCount={schedule.days.length}
+          onPrevDay={() => goDay(dayIndex - 1)}
+          onNextDay={() => goDay(dayIndex + 1)}
+          onAddDay={onAddDay}
+          onRemoveDay={onRemoveDay}
+          spotsById={spotsById}
+          legs={legs}
+          onUpdateCard={onUpdateCard}
+          onRemoveCard={onRemoveCard}
+          onMemo={onMemo}
+          onHighlight={setHighlightId}
+        />
+      )}
 
-      <main className="main">
+      <main className="map-col">
         <MapView
           center={zone ?? DEFAULT_CENTER}
           zone={zone}
           drawMode={drawMode}
+          onToggleDraw={() => setDrawMode((v) => !v)}
           onZoneDrawn={onZoneDrawn}
           spots={mapSpots}
           savedIds={savedIds}
           dayOrder={dayOrder}
           highlightId={highlightId}
-          onSpotClick={onHighlight}
+          onSpotClick={setHighlightId}
           routes={routes}
-        />
-        <SpotPanel
-          tab={tab}
-          onTab={setTab}
-          zoneSpots={zoneSpots}
-          zoneInfo={zoneResult ? { n: zoneResult.n, available: zoneResult.available } : null}
-          loading={loading}
-          error={error}
-          saved={saved}
-          savedIds={savedIds}
-          scheduledIds={scheduledIds}
-          highlightId={highlightId}
-          onHighlight={onHighlight}
-          onToggleSave={toggleSave}
-          onAddToDay={(s) => addSpotToDay(s)}
-          dayLabel={selectedDay?.label ?? '일정'}
         />
       </main>
 
-      <ScheduleBoard
-        schedule={schedule}
-        spotsById={spotsById}
-        legs={legs}
-        onSelectDay={(id) => setSchedule((prev) => ({ ...prev, selectedDayId: id }))}
-        onAddDay={onAddDay}
-        onRemoveDay={onRemoveDay}
-        onUpdateCard={onUpdateCard}
-        onRemoveCard={onRemoveCard}
-        onDropSpot={onDropSpot}
-        onHighlight={onHighlight}
+      <SpotPanel
+        spots={zoneSpots}
+        loading={loading}
+        error={error}
+        savedIds={savedIds}
+        scheduledIds={scheduledIds}
+        highlightId={highlightId}
+        onHighlight={setHighlightId}
+        onToggleSave={toggleSave}
+        onBeginDrag={(spot, x, y) => setDragging({ spot, x, y })}
       />
 
+      {dragging && (
+        <div className="drag-ghost" style={{ left: dragging.x, top: dragging.y, ['--c' as string]: CATEGORY_META[dragging.spot.category].color }}>
+          {CATEGORY_META[dragging.spot.category].emoji} {dragging.spot.title}
+        </div>
+      )}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
